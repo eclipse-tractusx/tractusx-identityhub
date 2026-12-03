@@ -76,8 +76,8 @@ execution:
     uses: connector/consumer/query_catalog_by_asset_id
     name: As the partner, ask the catalog for the asset by its id
     with:
-      counter_party_address: "${{ infrastructure.sut.connector.dsp_url }}"
-      counter_party_id: "${{ infrastructure.sut.connector.participant_id }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+      counter_party_id: "${{ env.sut_participant_id }}"
       asset_id: "${{ setup.create_asset.asset_id }}"
     returns:
       catalog:

@@ -76,7 +76,7 @@ setup:
     name: Create a membership access policy on TestLab's connector
     with:
       method: POST
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/policydefinitions"
+      url: "${{ env.engine_management_url }}/v3/policydefinitions"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"
       body:
@@ -106,7 +106,7 @@ setup:
     name: Create the usage policy on TestLab's connector
     with:
       method: POST
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/policydefinitions"
+      url: "${{ env.engine_management_url }}/v3/policydefinitions"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"
       body:
@@ -143,7 +143,7 @@ setup:
     name: Publish the mock asset under both policies on TestLab's connector
     with:
       method: POST
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/contractdefinitions"
+      url: "${{ env.engine_management_url }}/v3/contractdefinitions"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"
       body:
@@ -171,15 +171,15 @@ execution:
     name: Ask the SUT for TestLab's catalog entry for the mock asset
     with:
       method: POST
-      url: "${{ infrastructure.sut.connector.management_url }}/v3/catalog/request"
+      url: "${{ env.sut_management_url }}/v3/catalog/request"
       headers:
         x-api-key: "${{ infrastructure.sut.connector.api_key }}"
       body:
         "@context":
           "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
         "@type": CatalogRequest
-        counterPartyAddress: "${{ infrastructure.engine.connector.dsp_url }}"
-        counterPartyId: "${{ infrastructure.engine.connector.participant_id }}"
+        counterPartyAddress: "${{ env.engine_dsp_url }}"
+        counterPartyId: "${{ env.engine_participant_id }}"
         protocol: "dataspace-protocol-http:2025-1"
         querySpec:
           filterExpression:
@@ -213,7 +213,7 @@ execution:
     name: POST /v3/edrs on the SUT for the mock asset at TestLab's DSP address
     with:
       method: POST
-      url: "${{ infrastructure.sut.connector.management_url }}/v3/edrs"
+      url: "${{ env.sut_management_url }}/v3/edrs"
       headers:
         x-api-key: "${{ infrastructure.sut.connector.api_key }}"
       body:
@@ -222,8 +222,8 @@ execution:
           - "https://w3id.org/catenax/2025/9/policy/context.jsonld"
           - "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
         "@type": ContractRequest
-        counterPartyAddress: "${{ infrastructure.engine.connector.dsp_url }}"
-        counterPartyId: "${{ infrastructure.engine.connector.participant_id }}"
+        counterPartyAddress: "${{ env.engine_dsp_url }}"
+        counterPartyId: "${{ env.engine_participant_id }}"
         protocol: "dataspace-protocol-http:2025-1"
         policy: "${{ execution.offer.value }}"
     returns:
@@ -258,7 +258,7 @@ execution:
           name: Look up the SUT's EDR for the negotiation
           with:
             method: POST
-            url: "${{ infrastructure.sut.connector.management_url }}/v3/edrs/request"
+            url: "${{ env.sut_management_url }}/v3/edrs/request"
             headers:
               x-api-key: "${{ infrastructure.sut.connector.api_key }}"
             body:
@@ -295,7 +295,7 @@ execution:
     name: GET the EDR's data address from the SUT
     with:
       method: GET
-      url: "${{ infrastructure.sut.connector.management_url }}/v3/edrs/${{ execution.transfer.value }}/dataaddress"
+      url: "${{ env.sut_management_url }}/v3/edrs/${{ execution.transfer.value }}/dataaddress"
       headers:
         x-api-key: "${{ infrastructure.sut.connector.api_key }}"
       query_params:
@@ -305,34 +305,57 @@ execution:
         type: integer
       body:
         type: object
-      endpoint:
-        type: string
-      authorization:
-        type: string
     validate:
       - uses: validate/assert
         with: { input: status_code, operator: equals, value: 200 }
       - uses: validate/schema
         with: { input: body, schema: "${{ env.schemas.edr }}" }
+
+  - id: edr_endpoint
+    uses: util/json_path_extract
+    name: Take the data plane endpoint from the EDR
+    with:
+      input: "${{ execution.get_edr.body }}"
+      path: endpoint
+    returns:
+      value:
+        type: string
+    validate:
       - uses: validate/assert
-        with: { input: authorization, operator: not_empty }
+        with: { input: value, operator: not_empty }
+
+  - id: edr_token
+    uses: util/json_path_extract
+    name: Take the token from the EDR
+    with:
+      input: "${{ execution.get_edr.body }}"
+      path: authorization
+    returns:
+      value:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: value, operator: not_empty }
 
   # -- Spec step 3: call the data plane with the token ---------------------
   - id: call_data_plane
     uses: connector/dataplane/http_request
     name: Call TestLab's data plane with the SUT's token
     with:
-      dataplane_url: "${{ execution.get_edr.endpoint }}"
-      edr_token: "${{ execution.get_edr.authorization }}"
+      dataplane_url: "${{ execution.edr_endpoint.value }}"
+      edr_token: "${{ execution.edr_token.value }}"
       method: GET
       path: /identityhub-e2e/data
+    # `value` is the parsed JSON answer; `body` would be the raw text.
     returns:
-      body:
+      value:
         type: object
     validate:
       - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/assert
         with:
-          input: body
+          input: value
           operator: equals
           value:
             product: tractusx-identityhub
@@ -365,7 +388,7 @@ teardown:
     name: Delete the mock's contract definition on TestLab's connector
     with:
       method: DELETE
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/contractdefinitions/tractusx-identityhub-e2e-mock-contract-${{ execution.id }}"
+      url: "${{ env.engine_management_url }}/v3/contractdefinitions/tractusx-identityhub-e2e-mock-contract-${{ execution.id }}"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"
 
@@ -380,7 +403,7 @@ teardown:
     name: Delete the mock's usage policy on TestLab's connector
     with:
       method: DELETE
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-usage-${{ execution.id }}"
+      url: "${{ env.engine_management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-usage-${{ execution.id }}"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"
 
@@ -389,6 +412,6 @@ teardown:
     name: Delete the mock's access policy on TestLab's connector
     with:
       method: DELETE
-      url: "${{ infrastructure.engine.connector.management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-access-${{ execution.id }}"
+      url: "${{ env.engine_management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-access-${{ execution.id }}"
       headers:
         x-api-key: "${{ infrastructure.engine.connector.api_key }}"

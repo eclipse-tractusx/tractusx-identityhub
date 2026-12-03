@@ -1,0 +1,292 @@
+#################################################################################
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License, Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0.
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#################################################################################
+
+kind: test
+syntax: v1-alpha
+
+namespace: tractusx-identityhub-e2e
+id: partner-exchanges-data-by-bpn
+
+metadata:
+  name: "A partner that knows only the provider's BPN completes a full data exchange"
+  version: "v0.1.0"
+  description: >
+    Journey, positive. Product as provider. The whole data exchange, step by
+    step, starting from nothing but the provider's BPN: BDRS resolves the BPN
+    to the provider's DID and connector (discovery), the partner reads the
+    catalog with its wallet's credentials, negotiates the contract and starts
+    the transfer. The test then checks the result on both sides — the
+    agreement at the provider, the transfer state at the partner — and uses
+    the data plane: a GET and a POST come through under the agreement, and a
+    call without the token is refused.
+    Goes beyond the five tests the spec requires (spec pattern 5: "a service
+    the connectors rely on").
+
+setup:
+  - id: create_access_policy
+    uses: connector/provider/create_policy
+    name: Create the access policy
+    with:
+      policy: "${{ env.access_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_usage_policy
+    uses: connector/provider/create_policy
+    name: Create the usage policy
+    with:
+      policy: "${{ env.usage_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_asset
+    uses: connector/provider/create_asset
+    name: Create the asset tractusx-identityhub-e2e-exchange-asset
+    with:
+      asset: "${{ env.exchange_asset }}"
+    returns:
+      asset_id:
+        type: string
+
+  - id: create_contract
+    uses: connector/provider/create_contract_definition
+    name: Publish the offer under both policies
+    with:
+      contract_definition_id: tractusx-identityhub-e2e-exchange-contract
+      access_policy_id: "${{ setup.create_access_policy.policy_id }}"
+      contract_policy_id: "${{ setup.create_usage_policy.policy_id }}"
+      asset_id: "${{ setup.create_asset.asset_id }}"
+    returns:
+      contract_definition_id:
+        type: string
+
+execution:
+  # -- 1. Discovery: BPN -> DID and connector, through BDRS -----------------
+  - id: discover
+    uses: connector/consumer/discover_connector
+    name: As the partner, discover the provider's connector from its BPN
+    with:
+      bpnl: "${{ env.sut_bpnl }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+    returns:
+      counter_party_address:
+        type: string
+      counter_party_id:
+        type: string
+      protocol:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: counter_party_id, operator: equals, value: "${{ env.sut_participant_id }}" }
+      - uses: validate/assert
+        with: { input: counter_party_address, operator: not_empty }
+      - uses: validate/assert
+        with: { input: protocol, operator: equals, value: "dataspace-protocol-http:2025-1" }
+
+  # -- 2. Catalog: the offer is visible to the partner's credentials -------
+  - id: catalog
+    uses: connector/consumer/query_catalog_by_bpnl
+    name: As the partner, read the provider's catalog by BPN
+    with:
+      bpnl: "${{ env.sut_bpnl }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+      filters:
+        - operand_left: "https://w3id.org/edc/v0.0.1/ns/id"
+          operator: "="
+          operand_right: "${{ setup.create_asset.asset_id }}"
+    returns:
+      catalog:
+        type: object
+      datasets:
+        type: array
+    validate:
+      - uses: validate/assert
+        with: { input: datasets, operator: length_equals, value: 1 }
+      - uses: validate/schema
+        with: { input: catalog, schema: "${{ env.schemas.dcat_catalog }}" }
+
+  # -- 3. Negotiation and transfer, at the discovered address --------------
+  - id: negotiate
+    uses: connector/consumer/pull_data_filtered
+    name: As the partner, negotiate the contract and start the transfer
+    with:
+      counter_party_address: "${{ execution.discover.counter_party_address }}"
+      counter_party_id: "${{ execution.discover.counter_party_id }}"
+      filters:
+        - operand_left: "https://w3id.org/edc/v0.0.1/ns/id"
+          operator: "="
+          operand_right: "${{ setup.create_asset.asset_id }}"
+      expected_policies: "${{ env.usage_policy }}"
+    returns:
+      asset_id:
+        type: string
+      negotiation_id:
+        type: string
+      agreement_id:
+        type: string
+      transfer_id:
+        type: string
+      dataplane_url:
+        type: string
+      edr_token:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: asset_id, operator: equals, value: "tractusx-identityhub-e2e-exchange-asset" }
+      - uses: validate/assert
+        with: { input: negotiation_id, operator: not_empty }
+      - uses: validate/assert
+        with: { input: agreement_id, operator: not_empty }
+      - uses: validate/assert
+        with: { input: transfer_id, operator: not_empty }
+      - uses: validate/assert
+        with: { input: dataplane_url, operator: matches_regex, value: "^https?://" }
+      - uses: validate/assert
+        with: { input: edr_token, operator: not_null }
+
+  # -- 4. Both sides agree on what happened ---------------------------------
+  - id: provider_agreement
+    uses: http/http_request
+    name: The provider holds the contract agreement for the asset
+    with:
+      method: GET
+      url: "${{ env.sut_management_url }}/v3/contractagreements/${{ execution.negotiate.agreement_id }}"
+      headers:
+        x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/field
+        with: { input: body, path: assetId, operator: equals, value: "tractusx-identityhub-e2e-exchange-asset" }
+      # The consumer is named by its DID on Saturn; reported, not enforced.
+      - uses: validate/field
+        with: { input: body, path: consumerId, operator: equals, value: "${{ env.engine_participant_id }}", severity: SOFT }
+
+  - id: partner_transfer_state
+    uses: http/http_request
+    name: The partner's transfer process is STARTED
+    with:
+      method: GET
+      url: "${{ env.engine_management_url }}/v3/transferprocesses/${{ execution.negotiate.transfer_id }}/state"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/field
+        with: { input: body, path: state, operator: equals, value: STARTED }
+
+  # -- 5. The data plane: data flows under the agreement, and only with it -
+  - id: get_data
+    uses: connector/dataplane/http_request
+    name: GET the data through the provider's data plane
+    with:
+      dataplane_url: "${{ execution.negotiate.dataplane_url }}"
+      edr_token: "${{ execution.negotiate.edr_token }}"
+      method: GET
+      path: "/identityhub-e2e/${{ execution.id }}?step=get"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      # The echo shows the request line it received: path and query of the
+      # partner's call were forwarded by the provider's data plane.
+      - uses: validate/assert
+        with: { input: body, operator: not_empty }
+      - uses: validate/assert
+        with: { input: body, operator: contains, value: "GET /identityhub-e2e/${{ execution.id }}?step=get", severity: SOFT }
+
+  - id: post_data
+    uses: connector/dataplane/http_request
+    name: POST through the provider's data plane with the same token
+    with:
+      dataplane_url: "${{ execution.negotiate.dataplane_url }}"
+      edr_token: "${{ execution.negotiate.edr_token }}"
+      method: POST
+      path: "/identityhub-e2e/${{ execution.id }}?step=post"
+      body:
+        from: tractusx-identityhub-e2e
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/assert
+        with: { input: body, operator: not_empty }
+      - uses: validate/assert
+        with: { input: body, operator: contains, value: "POST /identityhub-e2e/${{ execution.id }}?step=post", severity: SOFT }
+
+  - id: call_without_token
+    uses: connector/dataplane/http_request
+    name: A call without the token is refused by the data plane
+    with:
+      dataplane_url: "${{ execution.negotiate.dataplane_url }}"
+      edr_token: ""
+      method: GET
+      path: "/identityhub-e2e/${{ execution.id }}?step=no-token"
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: one_of, value: [401, 403] }
+
+teardown:
+  - id: delete_contract
+    uses: connector/provider/delete_contract_definition
+    name: Delete the contract definition
+    with:
+      contract_definition_id: "${{ setup.create_contract.contract_definition_id }}"
+
+  - id: delete_asset
+    uses: connector/provider/delete_asset
+    name: Delete the asset
+    with:
+      asset_id: "${{ setup.create_asset.asset_id }}"
+
+  - id: delete_usage_policy
+    uses: connector/provider/delete_policy
+    name: Delete the usage policy
+    with:
+      policy_id: "${{ setup.create_usage_policy.policy_id }}"
+
+  - id: delete_access_policy
+    uses: connector/provider/delete_policy
+    name: Delete the access policy
+    with:
+      policy_id: "${{ setup.create_access_policy.policy_id }}"

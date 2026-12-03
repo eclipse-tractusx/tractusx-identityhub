@@ -77,8 +77,8 @@ execution:
     uses: connector/consumer/query_catalog_with_filters
     name: As the partner, ask the catalog for the hidden asset by its id
     with:
-      counter_party_address: "${{ infrastructure.sut.connector.dsp_url }}"
-      counter_party_id: "${{ infrastructure.sut.connector.participant_id }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+      counter_party_id: "${{ env.sut_participant_id }}"
       filters:
         - operand_left: "https://w3id.org/edc/v0.0.1/ns/id"
           operator: "="
