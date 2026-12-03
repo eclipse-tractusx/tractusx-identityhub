@@ -1,0 +1,116 @@
+#################################################################################
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License, Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0.
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#################################################################################
+
+kind: test
+syntax: v1-alpha
+
+namespace: tractusx-identityhub-e2e
+id: offer-for-another-company-is-hidden
+
+metadata:
+  name: "An offer meant for another BPN is not in the partner's catalog"
+  version: "v0.1.0"
+  description: >
+    Negative. Product as provider. The provider reads the partner's identity
+    from its credentials and hides what is not meant for it: an offer whose
+    access policy allows only another company's BPN does not appear in the
+    partner's catalog.
+
+setup:
+  - id: create_access_policy
+    uses: connector/provider/create_policy
+    name: Create other_company_policy as the access policy
+    with:
+      policy: "${{ env.other_company_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_usage_policy
+    uses: connector/provider/create_policy
+    name: Create the usage policy
+    with:
+      policy: "${{ env.usage_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_asset
+    uses: connector/provider/create_asset
+    name: Create the asset tractusx-identityhub-e2e-hidden-asset
+    with:
+      asset: "${{ env.hidden_asset }}"
+    returns:
+      asset_id:
+        type: string
+
+  - id: create_contract
+    uses: connector/provider/create_contract_definition
+    name: Publish the offer under other_company_policy and the usage policy
+    with:
+      contract_definition_id: tractusx-identityhub-e2e-hidden-contract
+      access_policy_id: "${{ setup.create_access_policy.policy_id }}"
+      contract_policy_id: "${{ setup.create_usage_policy.policy_id }}"
+      asset_id: "${{ setup.create_asset.asset_id }}"
+    returns:
+      contract_definition_id:
+        type: string
+
+execution:
+  - id: catalog_for_hidden_asset
+    uses: connector/consumer/query_catalog_with_filters
+    name: As the partner, ask the catalog for the hidden asset by its id
+    with:
+      counter_party_address: "${{ env.sut_dsp_url }}"
+      counter_party_id: "${{ env.sut_participant_id }}"
+      filters:
+        - operand_left: "https://w3id.org/edc/v0.0.1/ns/id"
+          operator: "="
+          operand_right: "${{ setup.create_asset.asset_id }}"
+    returns:
+      datasets:
+        type: array
+    validate:
+      - uses: validate/assert
+        with: { input: datasets, operator: length_equals, value: 0 }
+
+teardown:
+  - id: delete_contract
+    uses: connector/provider/delete_contract_definition
+    name: Delete the contract definition
+    with:
+      contract_definition_id: "${{ setup.create_contract.contract_definition_id }}"
+
+  - id: delete_asset
+    uses: connector/provider/delete_asset
+    name: Delete the asset
+    with:
+      asset_id: "${{ setup.create_asset.asset_id }}"
+
+  - id: delete_usage_policy
+    uses: connector/provider/delete_policy
+    name: Delete the usage policy
+    with:
+      policy_id: "${{ setup.create_usage_policy.policy_id }}"
+
+  - id: delete_access_policy
+    uses: connector/provider/delete_policy
+    name: Delete the access policy
+    with:
+      policy_id: "${{ setup.create_access_policy.policy_id }}"

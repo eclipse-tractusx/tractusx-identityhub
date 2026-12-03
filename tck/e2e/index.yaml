@@ -1,0 +1,442 @@
+#################################################################################
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License, Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0.
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#################################################################################
+
+# E2E test of the Tractus-X IdentityHub (wallet) and IssuerService.
+#
+# Implements the E2E test spec "tractusx-identityhub", spec version 1.0:
+#   https://eclipse-tractusx.github.io/tutorial-resources/e2e-testing/specs/tractusx-identityhub/
+#
+# The wallet is proven by its effect: the connectors only agree when the
+# partner's credentials are presented and accepted. The developer toolbox
+# issues the credentials before the run; the tests never call the wallet's
+# own APIs.
+
+kind: tck
+syntax: v1-alpha
+
+id: tractusx-identityhub-e2e
+
+metadata:
+  name: "Tractus-X IdentityHub — E2E test"
+  version: "v0.1.0"
+  description: >
+    Proves that a partner whose wallet holds the right credentials gets the
+    contract, that an offer meant for another company stays invisible to it,
+    that an offer for exactly the partner's BPN is visible, that a missing
+    credential blocks the contract, and that the product's own wallet gets
+    its company a partner's data on the consumer side.
+  authors:
+    - name: Eclipse Tractus-X contributors
+      company: Eclipse Tractus-X
+  copyright_holders:
+    - "2026 Contributors to the Eclipse Foundation"
+  license: Apache-2.0
+  standards: []
+  tags:
+    - e2e
+    - identityhub
+    - wallet
+    - dcp
+
+dataspace:
+  ecosystem: Catena-X
+  version: saturn
+
+infrastructure:
+  engine:
+    connector:
+      required: true
+  sut:
+    connector:
+      required: true
+
+env:
+  variables:
+    # ------------------------------------------------------------------
+    # Live dataspace: 7th Tractus-X Community Days workshop, team 20.
+    # Workshop values: they stop working after the event. Override them for
+    # any other dataspace with `testlab run --config` or `--var KEY=VALUE`
+    # (the developer toolbox's own values override them in CI).
+    # The management API keys are never written here: the Test Suite holds
+    # them (infrastructure.<side>.connector.api_key).
+    # ------------------------------------------------------------------
+
+    # --- C · Your side: the system under test (provider) ---------------
+    - id: sut_management_url
+      uses: variable/type/string
+      name: Management API of the provider connector (your side)
+      description: >
+        The SUT connector's management API, used to provision and inspect the provider.
+      with:
+        source: value
+        value: "https://edc-ai-test-dev-2.test.tractus-x.com/management"
+      returns:
+        value:
+          type: string
+
+    - id: sut_dsp_url
+      uses: variable/type/string
+      name: DSP address of the provider connector (your side)
+      description: >
+        Where the partner reaches the provider over the Dataspace Protocol 2025-1.
+      with:
+        source: value
+        value: "https://edc-ai-test-dev-2.test.tractus-x.com/api/v1/dsp/2025-1"
+      returns:
+        value:
+          type: string
+
+    - id: sut_participant_id
+      uses: variable/type/string
+      name: Participant ID (DID) of the provider
+      description: >
+        The DID the provider's wallet (IdentityHub) holds; BDRS must resolve sut_bpnl to it.
+      with:
+        source: value
+        value: "did:web:identityhub.test.tractus-x.com:BPNL000000000MQ6"
+      returns:
+        value:
+          type: string
+
+    - id: sut_bpnl
+      uses: variable/type/string
+      name: BPN of the provider (your side)
+      description: >
+        Business partner number of the participant under test.
+      with:
+        source: value
+        value: "BPNL000000000MQ6"
+      returns:
+        value:
+          type: string
+
+    - id: product_internal_url
+      uses: variable/type/string
+      name: Product, as the provider connector reaches it
+      description: >
+        Data behind the assets the provider offers. The test is about the credentials, not the data.
+      with:
+        source: value
+        value: "https://test-suite-engine-txcd.test.tractus-x.com/hello-service"
+      returns:
+        value:
+          type: string
+
+    # --- D · Partner side: where the tests run from (consumer) ---------
+    - id: engine_management_url
+      uses: variable/type/string
+      name: Management API of the partner connector
+      description: >
+        The partner (Test Suite) connector's management API.
+      with:
+        source: value
+        value: "https://edc-ai-test-dev-1.test.tractus-x.com/management"
+      returns:
+        value:
+          type: string
+
+    - id: engine_dsp_url
+      uses: variable/type/string
+      name: DSP address of the partner connector
+      description: >
+        Where the provider reaches the partner over the Dataspace Protocol 2025-1.
+      with:
+        source: value
+        value: "https://edc-ai-test-dev-1.test.tractus-x.com/api/v1/dsp/2025-1"
+      returns:
+        value:
+          type: string
+
+    - id: engine_participant_id
+      uses: variable/type/string
+      name: Participant ID (DID) of the partner
+      description: >
+        The DID the partner's wallet holds; BDRS must resolve engine_bpnl to it.
+      with:
+        source: value
+        value: "did:web:identityhub.test.tractus-x.com:BPNL000000000LQV"
+      returns:
+        value:
+          type: string
+
+    - id: engine_bpnl
+      uses: variable/type/string
+      name: BPN of the partner
+      description: >
+        Business partner number the partner's membership credential carries.
+      with:
+        source: value
+        value: "BPNL000000000LQV"
+      returns:
+        value:
+          type: string
+
+    # --- Made up -------------------------------------------------------
+    - id: other_company_bpnl
+      uses: variable/type/string
+      name: A made-up BPN that belongs to no participant
+      description: >
+        Used by other_company_policy. Never a real company's BPN.
+      with:
+        source: value
+        value: "BPNL0000000000XX"
+      returns:
+        value:
+          type: string
+
+    # ------------------------------------------------------------------
+    # Assets: one id per test, so the tests can run in any order
+    # ------------------------------------------------------------------
+    - id: journey_asset
+      uses: config/connector/asset
+      name: Asset whose contract the partner's credentials open
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    - id: exchange_asset
+      uses: config/connector/asset
+      name: Asset for the full data exchange, with the request path proxied
+      description: >
+        The data plane forwards the path, query and method of the partner's
+        call, so the echo behind it proves which request came through.
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-exchange-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+          proxy_params:
+            proxyPath: "true"
+            proxyQueryParams: "true"
+            proxyMethod: "true"
+            proxyBody: "false"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    - id: probe_asset
+      uses: config/connector/asset
+      name: Probe asset the readiness test publishes and withdraws
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-probe-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    - id: hidden_asset
+      uses: config/connector/asset
+      name: Asset that only another company may see
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-hidden-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    - id: partner_asset
+      uses: config/connector/asset
+      name: Asset that only the partner's BPN may see
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-partner-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    - id: blocked_asset
+      uses: config/connector/asset
+      name: Asset whose usage policy needs a credential the partner lacks
+      with:
+        source: value
+        value:
+          asset_id: tractusx-identityhub-e2e-blocked-asset
+          base_url: "${{ env.product_internal_url }}"
+          dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+          version: "1.0"
+      returns:
+        value:
+          type: object
+          class: Asset
+
+    # ------------------------------------------------------------------
+    # Policies
+    # ------------------------------------------------------------------
+    - id: access_policy
+      uses: config/connector/policy
+      name: Who may see the first offer — active members
+      with:
+        source: value
+        value:
+          policy_id: tractusx-identityhub-e2e-access-policy
+          permissions:
+            - action: access
+              constraints:
+                - left_operand: Membership
+                  operator: eq
+                  right_operand: active
+      returns:
+        value:
+          type: object
+          class: Policy
+
+    - id: usage_policy
+      uses: config/connector/policy
+      name: Membership, DataExchangeGovernance:1.0 and the usage purpose
+      description: >
+        The credentials the developer toolbox issues to both participants:
+        MembershipCredential and DataExchangeGovernanceCredential.
+      with:
+        source: value
+        value:
+          policy_id: tractusx-identityhub-e2e-usage-policy
+          permissions:
+            - action: use
+              constraints:
+                - and:
+                    - left_operand: Membership
+                      operator: eq
+                      right_operand: active
+                    - left_operand: FrameworkAgreement
+                      operator: eq
+                      right_operand: "DataExchangeGovernance:1.0"
+                    - left_operand: UsagePurpose
+                      operator: isAnyOf
+                      right_operand:
+                        - "cx.core.industrycore:1"
+      returns:
+        value:
+          type: object
+          class: Policy
+
+    - id: other_company_policy
+      uses: config/connector/policy
+      name: Access only for a BPN that is neither the provider's nor the partner's
+      with:
+        source: value
+        value:
+          policy_id: tractusx-identityhub-e2e-other-company-policy
+          permissions:
+            - action: access
+              constraints:
+                - left_operand: BusinessPartnerNumber
+                  operator: isAnyOf
+                  right_operand:
+                    - "${{ env.other_company_bpnl }}"
+      returns:
+        value:
+          type: object
+          class: Policy
+
+    - id: partner_only_policy
+      uses: config/connector/policy
+      name: Access only for the partner's BPN
+      with:
+        source: value
+        value:
+          policy_id: tractusx-identityhub-e2e-partner-only-policy
+          permissions:
+            - action: access
+              constraints:
+                - left_operand: BusinessPartnerNumber
+                  operator: isAnyOf
+                  right_operand:
+                    - "${{ env.engine_bpnl }}"
+      returns:
+        value:
+          type: object
+          class: Policy
+
+    - id: missing_credential_policy
+      uses: config/connector/policy
+      name: Usage policy that needs a framework agreement the partner does not hold
+      description: >
+        The developer toolbox issues only the DataExchangeGovernance framework
+        agreement credential. Pcf:1.0 is a valid Catena-X framework agreement
+        that the partner's wallet does not hold.
+      with:
+        source: value
+        value:
+          policy_id: tractusx-identityhub-e2e-missing-credential-policy
+          permissions:
+            - action: use
+              constraints:
+                - and:
+                    - left_operand: Membership
+                      operator: eq
+                      right_operand: active
+                    - left_operand: FrameworkAgreement
+                      operator: eq
+                      right_operand: "Pcf:1.0"
+                    - left_operand: UsagePurpose
+                      operator: isAnyOf
+                      right_operand:
+                        - "cx.core.industrycore:1"
+      returns:
+        value:
+          type: object
+          class: Policy
+
+  schemas:
+    - id: dcat_catalog
+      source: dcat_catalog.json
+    - id: edr
+      source: edr.json
+
+tests:
+  - id: live_dataspace_is_ready.yaml
+    name: "The live dataspace is ready: BDRS, wallets, connectors and product answer"
+  - id: credentials_open_the_contract.yaml
+    name: The partner's credentials are accepted and the contract is agreed
+  - id: offer_for_another_company_is_hidden.yaml
+    name: An offer meant for another BPN is not in the partner's catalog
+  - id: offer_for_the_partner_is_visible.yaml
+    name: An offer restricted to the partner's BPN is visible to the partner
+  - id: missing_credential_blocks_the_contract.yaml
+    name: A usage policy that needs a credential the partner lacks blocks the contract
+  - id: product_wallet_opens_partner_offer.yaml
+    name: The product's wallet gets its company a partner's data
+  - id: partner_exchanges_data_by_bpn.yaml
+    name: A partner that knows only the provider's BPN completes a full data exchange

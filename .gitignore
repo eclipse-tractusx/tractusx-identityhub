@@ -26,3 +26,9 @@ out/
 
 # Docker Compose local secrets
 deployment/docker/.env
+
+# E2E test: compiled packages and local live-run configs (workshop values must not be committed)
+/dist/
+tck/e2e/ci/*.local.yaml
+/logs/
+/data/

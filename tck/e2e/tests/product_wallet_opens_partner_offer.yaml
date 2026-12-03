@@ -1,0 +1,417 @@
+#################################################################################
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License, Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0.
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#################################################################################
+
+kind: test
+syntax: v1-alpha
+
+namespace: tractusx-identityhub-e2e
+id: product-wallet-opens-partner-offer
+
+metadata:
+  name: "The product's wallet gets its company a partner's data"
+  version: "v0.1.0"
+  description: >
+    Journey, positive. Product as consumer. TestLab offers a mock on its own
+    (engine) connector under a membership access policy and the usage
+    policy. The system under test negotiates it through its management API:
+    its wallet's credentials have to satisfy TestLab's policy for the EDR to
+    arrive, and the data comes back through TestLab's data plane.
+
+    Beyond the steps the spec lists, this test needs the offer's policy for
+    POST /v3/edrs, so it first asks the SUT for TestLab's catalog and
+    extracts the offer (http/http_request + util/json_path_extract). The
+    engine's policies and contract definition are created and removed with
+    http/http_request on the engine's management API, because
+    connector/provider/create_mock_asset is the only provider step that
+    targets the engine connector.
+
+setup:
+  - id: backend
+    uses: mock/api
+    name: Register a mock backend with a known JSON body
+    with:
+      path: /identityhub-e2e/data
+      method: GET
+      response_status: 200
+      response_body:
+        product: tractusx-identityhub
+        test: product-wallet-opens-partner-offer
+        delivered: true
+    returns:
+      mock:
+        type: class
+        class: MockInstance
+
+  - id: offer_mock
+    uses: connector/provider/create_mock_asset
+    name: Offer the mock as an asset on TestLab's connector
+    with:
+      asset:
+        asset_id: "tractusx-identityhub-e2e-mock-asset-${{ execution.id }}"
+        dct_type: "https://w3id.org/catenax/taxonomy#TestData"
+        version: "1.0"
+      mock: "${{ setup.backend.mock }}"
+    returns:
+      asset_id:
+        type: string
+
+  - id: engine_access_policy
+    uses: http/http_request
+    name: Create a membership access policy on TestLab's connector
+    with:
+      method: POST
+      url: "${{ env.engine_management_url }}/v3/policydefinitions"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+      body:
+        "@context":
+          - "https://w3id.org/catenax/2025/9/policy/odrl.jsonld"
+          - "https://w3id.org/catenax/2025/9/policy/context.jsonld"
+          - "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": PolicyDefinition
+        "@id": "tractusx-identityhub-e2e-mock-access-${{ execution.id }}"
+        policy:
+          "@type": Set
+          permission:
+            - action: access
+              constraint:
+                - leftOperand: Membership
+                  operator: eq
+                  rightOperand: active
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: one_of, value: [200, 409] }
+
+  - id: engine_usage_policy
+    uses: http/http_request
+    name: Create the usage policy on TestLab's connector
+    with:
+      method: POST
+      url: "${{ env.engine_management_url }}/v3/policydefinitions"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+      body:
+        "@context":
+          - "https://w3id.org/catenax/2025/9/policy/odrl.jsonld"
+          - "https://w3id.org/catenax/2025/9/policy/context.jsonld"
+          - "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": PolicyDefinition
+        "@id": "tractusx-identityhub-e2e-mock-usage-${{ execution.id }}"
+        policy:
+          "@type": Set
+          permission:
+            - action: use
+              constraint:
+                - and:
+                    - leftOperand: Membership
+                      operator: eq
+                      rightOperand: active
+                    - leftOperand: FrameworkAgreement
+                      operator: eq
+                      rightOperand: "DataExchangeGovernance:1.0"
+                    - leftOperand: UsagePurpose
+                      operator: isAnyOf
+                      rightOperand: "cx.core.industrycore:1"
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: one_of, value: [200, 409] }
+
+  - id: engine_contract
+    uses: http/http_request
+    name: Publish the mock asset under both policies on TestLab's connector
+    with:
+      method: POST
+      url: "${{ env.engine_management_url }}/v3/contractdefinitions"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+      body:
+        "@context":
+          "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": ContractDefinition
+        "@id": "tractusx-identityhub-e2e-mock-contract-${{ execution.id }}"
+        accessPolicyId: "tractusx-identityhub-e2e-mock-access-${{ execution.id }}"
+        contractPolicyId: "tractusx-identityhub-e2e-mock-usage-${{ execution.id }}"
+        assetsSelector:
+          - operandLeft: "https://w3id.org/edc/v0.0.1/ns/id"
+            operator: "="
+            operandRight: "${{ setup.offer_mock.asset_id }}"
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: one_of, value: [200, 409] }
+
+execution:
+  # -- The SUT finds TestLab's offer (needed for the ContractRequest) -------
+  - id: sut_catalog
+    uses: http/http_request
+    name: Ask the SUT for TestLab's catalog entry for the mock asset
+    with:
+      method: POST
+      url: "${{ env.sut_management_url }}/v3/catalog/request"
+      headers:
+        x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+      body:
+        "@context":
+          "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": CatalogRequest
+        counterPartyAddress: "${{ env.engine_dsp_url }}"
+        counterPartyId: "${{ env.engine_participant_id }}"
+        protocol: "dataspace-protocol-http:2025-1"
+        querySpec:
+          filterExpression:
+            - operandLeft: "https://w3id.org/edc/v0.0.1/ns/id"
+              operator: "="
+              operandRight: "${{ setup.offer_mock.asset_id }}"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/schema
+        with: { input: body, schema: "${{ env.schemas.dcat_catalog }}" }
+
+  - id: offer
+    uses: util/json_path_extract
+    name: Take the offer TestLab's connector made for the mock asset
+    with:
+      input: "${{ execution.sut_catalog.body }}"
+      path: "dcat:dataset.odrl:hasPolicy"
+    returns:
+      value:
+        type: object
+
+  # -- Spec step 1: POST /v3/edrs on the SUT's management API --------------
+  - id: start_edr
+    uses: http/http_request
+    name: POST /v3/edrs on the SUT for the mock asset at TestLab's DSP address
+    with:
+      method: POST
+      url: "${{ env.sut_management_url }}/v3/edrs"
+      headers:
+        x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+      body:
+        "@context":
+          - "https://w3id.org/catenax/2025/9/policy/odrl.jsonld"
+          - "https://w3id.org/catenax/2025/9/policy/context.jsonld"
+          - "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": ContractRequest
+        counterPartyAddress: "${{ env.engine_dsp_url }}"
+        counterPartyId: "${{ env.engine_participant_id }}"
+        protocol: "dataspace-protocol-http:2025-1"
+        policy: "${{ execution.offer.value }}"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+
+  - id: negotiation
+    uses: util/json_path_extract
+    name: Remember the negotiation the SUT started
+    with:
+      input: "${{ execution.start_edr.body }}"
+      path: "@id"
+    returns:
+      value:
+        type: string
+
+  # -- Spec step 2: GET the EDR until it is there, at most 2 minutes -------
+  - id: wait_for_edr
+    uses: flow/retry
+    name: Wait until the SUT holds an EDR for the negotiation (max 2 minutes)
+    with:
+      max_attempts: 24
+      delay_s: 5
+      steps:
+        - id: find_edr
+          uses: http/http_request
+          name: Look up the SUT's EDR for the negotiation
+          with:
+            method: POST
+            url: "${{ env.sut_management_url }}/v3/edrs/request"
+            headers:
+              x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+            body:
+              "@context":
+                "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+              "@type": QuerySpec
+              filterExpression:
+                - operandLeft: contractNegotiationId
+                  operator: "="
+                  operandRight: "${{ execution.negotiation.value }}"
+          returns:
+            status_code:
+              type: integer
+            body:
+              type: array
+          validate:
+            - uses: validate/assert
+              with: { input: status_code, operator: equals, value: 200 }
+            - uses: validate/assert
+              with: { input: body, operator: length_gt, value: 0 }
+
+  - id: transfer
+    uses: util/json_path_extract
+    name: Take the transfer process the EDR belongs to
+    with:
+      input: "${{ execution.find_edr.body }}"
+      path: "0.transferProcessId"
+    returns:
+      value:
+        type: string
+
+  - id: get_edr
+    uses: http/http_request
+    name: GET the EDR's data address from the SUT
+    with:
+      method: GET
+      url: "${{ env.sut_management_url }}/v3/edrs/${{ execution.transfer.value }}/dataaddress"
+      headers:
+        x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+      query_params:
+        auto_refresh: "true"
+    returns:
+      status_code:
+        type: integer
+      body:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/schema
+        with: { input: body, schema: "${{ env.schemas.edr }}" }
+
+  - id: edr_endpoint
+    uses: util/json_path_extract
+    name: Take the data plane endpoint from the EDR
+    with:
+      input: "${{ execution.get_edr.body }}"
+      path: endpoint
+    returns:
+      value:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: value, operator: not_empty }
+
+  - id: edr_token
+    uses: util/json_path_extract
+    name: Take the token from the EDR
+    with:
+      input: "${{ execution.get_edr.body }}"
+      path: authorization
+    returns:
+      value:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: value, operator: not_empty }
+
+  # -- Spec step 3: call the data plane with the token ---------------------
+  - id: call_data_plane
+    uses: connector/dataplane/http_request
+    name: Call TestLab's data plane with the SUT's token
+    with:
+      dataplane_url: "${{ execution.edr_endpoint.value }}"
+      edr_token: "${{ execution.edr_token.value }}"
+      method: GET
+      path: /identityhub-e2e/data
+    # `value` is the parsed JSON answer; `body` would be the raw text.
+    returns:
+      value:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+      - uses: validate/assert
+        with:
+          input: value
+          operator: equals
+          value:
+            product: tractusx-identityhub
+            test: product-wallet-opens-partner-offer
+            delivered: true
+
+  # -- Spec step 4: the call arrived at the mock, through the data plane ---
+  - id: call_arrived
+    uses: mock/wait/dataplane/http_request
+    name: Wait for the call at the mock
+    checkpoint: false
+    with:
+      mock: "${{ setup.backend.mock }}"
+      asset_id: "${{ setup.offer_mock.asset_id }}"
+      timeout_s: 30
+    returns:
+      request_method:
+        type: string
+      request_path:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: request_method, operator: equals, value: GET }
+      - uses: validate/assert
+        with: { input: request_path, operator: contains, value: /identityhub-e2e/data }
+
+teardown:
+  - id: delete_contract
+    uses: http/http_request
+    name: Delete the mock's contract definition on TestLab's connector
+    with:
+      method: DELETE
+      url: "${{ env.engine_management_url }}/v3/contractdefinitions/tractusx-identityhub-e2e-mock-contract-${{ execution.id }}"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+
+  - id: delete_asset
+    uses: connector/provider/delete_asset
+    name: Delete the mock asset
+    with:
+      asset_id: "${{ setup.offer_mock.asset_id }}"
+
+  - id: delete_usage_policy
+    uses: http/http_request
+    name: Delete the mock's usage policy on TestLab's connector
+    with:
+      method: DELETE
+      url: "${{ env.engine_management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-usage-${{ execution.id }}"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+
+  - id: delete_access_policy
+    uses: http/http_request
+    name: Delete the mock's access policy on TestLab's connector
+    with:
+      method: DELETE
+      url: "${{ env.engine_management_url }}/v3/policydefinitions/tractusx-identityhub-e2e-mock-access-${{ execution.id }}"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"

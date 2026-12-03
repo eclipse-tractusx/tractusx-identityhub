@@ -1,0 +1,234 @@
+#################################################################################
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License, Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0.
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+#################################################################################
+
+kind: test
+syntax: v1-alpha
+
+namespace: tractusx-identityhub-e2e
+id: live-dataspace-is-ready
+
+metadata:
+  name: "The live dataspace is ready: BDRS, wallets, connectors and product answer"
+  version: "v0.1.0"
+  description: >
+    Pre-flight, positive. Runs first, against the live dataspace (the
+    workshop's or the developer toolbox's), so that a red journey test points
+    at the product and not at a missing piece of the environment. Checks
+    what the spec says the run needs — connector, wallet, BDRS — and that the
+    run's addresses, BPNs and keys fit together: BDRS resolves both BPNs to
+    the bound connectors' identities, the partner's wallet credentials open
+    the provider's catalog, the provider's management API accepts the key the
+    run holds, and the product behind the asset answers. Setup publishes a
+    probe offer on the provider; the partner must find it in the catalog;
+    teardown withdraws it again.
+
+setup:
+  - id: create_access_policy
+    uses: connector/provider/create_policy
+    name: Create the access policy for the probe offer
+    with:
+      policy: "${{ env.access_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_usage_policy
+    uses: connector/provider/create_policy
+    name: Create the usage policy for the probe offer
+    with:
+      policy: "${{ env.usage_policy }}"
+    returns:
+      policy_id:
+        type: string
+
+  - id: create_asset
+    uses: connector/provider/create_asset
+    name: Create the probe asset tractusx-identityhub-e2e-probe-asset
+    with:
+      asset: "${{ env.probe_asset }}"
+    returns:
+      asset_id:
+        type: string
+
+  - id: create_contract
+    uses: connector/provider/create_contract_definition
+    name: Publish the probe offer under both policies
+    with:
+      contract_definition_id: tractusx-identityhub-e2e-probe-contract
+      access_policy_id: "${{ setup.create_access_policy.policy_id }}"
+      contract_policy_id: "${{ setup.create_usage_policy.policy_id }}"
+      asset_id: "${{ setup.create_asset.asset_id }}"
+    returns:
+      contract_definition_id:
+        type: string
+
+execution:
+  # -- BDRS knows both participants, under the identities the run is bound to
+  - id: discover_provider
+    uses: connector/consumer/discover_connector
+    name: BDRS resolves the provider's BPN to the connector under test
+    with:
+      bpnl: "${{ env.sut_bpnl }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+    returns:
+      counter_party_id:
+        type: string
+      counter_party_address:
+        type: string
+      protocol:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: counter_party_id, operator: equals, value: "${{ env.sut_participant_id }}" }
+      - uses: validate/assert
+        with: { input: counter_party_id, operator: contains, value: "${{ env.sut_bpnl }}" }
+      - uses: validate/assert
+        with: { input: protocol, operator: equals, value: "dataspace-protocol-http:2025-1" }
+
+  - id: discover_partner
+    uses: connector/consumer/discover_connector
+    name: BDRS resolves the partner's BPN to the partner's connector
+    with:
+      bpnl: "${{ env.engine_bpnl }}"
+      counter_party_address: "${{ env.engine_dsp_url }}"
+    returns:
+      counter_party_id:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: counter_party_id, operator: equals, value: "${{ env.engine_participant_id }}" }
+      - uses: validate/assert
+        with: { input: counter_party_id, operator: contains, value: "${{ env.engine_bpnl }}" }
+
+  # -- The partner's wallet credentials are accepted for the catalog ---------
+  - id: provider_catalog
+    uses: connector/consumer/query_catalog_by_bpnl
+    name: The partner's credentials open the provider's catalog
+    with:
+      bpnl: "${{ env.sut_bpnl }}"
+      counter_party_address: "${{ env.sut_dsp_url }}"
+    returns:
+      catalog:
+        type: object
+    validate:
+      - uses: validate/assert
+        with: { input: catalog, operator: not_null }
+      - uses: validate/schema
+        with: { input: catalog, schema: "${{ env.schemas.dcat_catalog }}" }
+
+  - id: probe_offer_visible
+    uses: connector/consumer/query_catalog_by_asset_id
+    name: The partner finds the probe offer the setup published
+    with:
+      counter_party_address: "${{ env.sut_dsp_url }}"
+      counter_party_id: "${{ env.sut_participant_id }}"
+      asset_id: "${{ setup.create_asset.asset_id }}"
+    returns:
+      datasets:
+        type: array
+      catalog_asset_id:
+        type: string
+    validate:
+      - uses: validate/assert
+        with: { input: datasets, operator: length_equals, value: 1 }
+      - uses: validate/assert
+        with: { input: catalog_asset_id, operator: equals, value: "tractusx-identityhub-e2e-probe-asset" }
+
+  # -- The run may provision the provider and the partner --------------------
+  - id: provider_management
+    uses: http/http_request
+    name: The provider's management API accepts the run's key
+    with:
+      method: POST
+      url: "${{ env.sut_management_url }}/v3/assets/request"
+      headers:
+        x-api-key: "${{ infrastructure.sut.connector.api_key }}"
+      body:
+        "@context":
+          "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": QuerySpec
+        limit: 1
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+
+  - id: partner_management
+    uses: http/http_request
+    name: The partner's management API accepts the run's key
+    with:
+      method: POST
+      url: "${{ env.engine_management_url }}/v3/assets/request"
+      headers:
+        x-api-key: "${{ infrastructure.engine.connector.api_key }}"
+      body:
+        "@context":
+          "@vocab": "https://w3id.org/edc/v0.0.1/ns/"
+        "@type": QuerySpec
+        limit: 1
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200 }
+
+  # -- The product behind the asset answers ---------------------------------
+  # product_internal_url is the address the provider's data plane uses; the
+  # runner may not reach a cluster-internal one, so this check only warns.
+  - id: product_answers
+    uses: http/http_request
+    name: The product behind the asset answers
+    with:
+      method: GET
+      url: "${{ env.product_internal_url }}"
+      timeout: 10
+    returns:
+      status_code:
+        type: integer
+    validate:
+      - uses: validate/assert
+        with: { input: status_code, operator: equals, value: 200, severity: SOFT }
+
+teardown:
+  - id: delete_contract
+    uses: connector/provider/delete_contract_definition
+    name: Withdraw the probe offer
+    with:
+      contract_definition_id: "${{ setup.create_contract.contract_definition_id }}"
+
+  - id: delete_asset
+    uses: connector/provider/delete_asset
+    name: Delete the probe asset
+    with:
+      asset_id: "${{ setup.create_asset.asset_id }}"
+
+  - id: delete_usage_policy
+    uses: connector/provider/delete_policy
+    name: Delete the probe's usage policy
+    with:
+      policy_id: "${{ setup.create_usage_policy.policy_id }}"
+
+  - id: delete_access_policy
+    uses: connector/provider/delete_policy
+    name: Delete the probe's access policy
+    with:
+      policy_id: "${{ setup.create_access_policy.policy_id }}"
