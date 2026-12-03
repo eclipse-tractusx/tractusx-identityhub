@@ -26,3 +26,9 @@ repositories:
     url: "https://github.com/eclipse-tractusx/tractusx-identityhub" 
 openApiSpec:
   - "https://raw.githubusercontent.com/eclipse-tractusx/tractusx-identityhub/refs/heads/main/docs/api/openAPI.yaml"
+
+# The E2E test of this product (proposed field, see the draft TRG).
+e2eTests:
+  - name: "Tractus-X IdentityHub E2E test"
+    path: "tck/e2e"
+    workflow: ".github/workflows/e2e-test.yml"
